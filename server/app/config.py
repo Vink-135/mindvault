@@ -55,6 +55,8 @@ class Settings:
     synth_insights = int(env("SYNTH_INSIGHTS", "70"))
     # Public Piped or Invidious bases to try when YouTube refuses this server. Comma separated, empty = off.
     yt_fallback = env("YT_FALLBACK", "").strip()
+    # Path to a Netscape cookies.txt for yt-dlp. Empty = no cookies. Mount it as a secret file on Render.
+    yt_cookies = env("YT_COOKIES", "").strip()
     parallel = int(env("PARALLEL_CALLS", "3"))
     window_words = int(env("WINDOW_WORDS", "2200"))
 

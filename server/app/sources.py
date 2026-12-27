@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import socket
+import tempfile
 from html import unescape
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -157,6 +158,26 @@ def _read(r: httpx.Response, limit: int) -> bytes:
 
 # ---------- platforms, via yt-dlp ----------
 
+_COOKIE_COPY: Path | None = None
+
+
+def _cookies_file() -> str:
+    """A writable copy of the mounted cookie file, because yt-dlp rewrites its jar when it closes."""
+    global _COOKIE_COPY
+    src = Path(settings.yt_cookies) if settings.yt_cookies else None
+    if not src or not src.is_file():
+        return ""
+    if _COOKIE_COPY is None or not _COOKIE_COPY.exists():
+        dst = Path(tempfile.gettempdir()) / "mindvault-cookies.txt"
+        try:
+            shutil.copyfile(src, dst)
+        except OSError as e:
+            log.warning("cookies: could not copy %s (%s)", src, type(e).__name__)
+            return ""
+        _COOKIE_COPY = dst
+    return str(_COOKIE_COPY)
+
+
 def _ydl(**extra):
     import yt_dlp
     quiet = type("Q", (), {m: staticmethod(lambda *_: None) for m in ("debug", "info", "warning", "error")})()
@@ -167,7 +188,17 @@ def _ydl(**extra):
         opts["js_runtimes"] = runtimes
     if settings.proxy:
         opts["proxy"] = settings.proxy
+    if jar := _cookies_file():
+        opts["cookiefile"] = jar
     return yt_dlp.YoutubeDL(opts)
+
+
+def _youtube_refusal() -> str:
+    """YouTube would not serve us the video. With a cookie file in play, the session is the likely reason."""
+    if _cookies_file():
+        return ("YouTube refused this link even with the server's signed-in session, so that session may have "
+                "expired, or the video may be gone.")
+    return "YouTube is refusing to serve this to the server, and it may also have been removed."
 
 
 def _explain(e: Exception, kind: str) -> str:
@@ -180,7 +211,7 @@ def _explain(e: Exception, kind: str) -> str:
     elif "members" in t or "premium" in t or "purchase" in t:
         why = "This content is for paying members only."
     elif "not a bot" in t or "confirm you" in t or "429" in t or "too many requests" in t:
-        why = f"{who} is refusing requests from this server right now."
+        why = _youtube_refusal() if kind == "youtube" else f"{who} is refusing requests from this server right now."
     elif "log in" in t or "login" in t or "sign in" in t or "cookies" in t:
         why = f"{who} only shows this to signed-in users."
     elif "drm" in t:
@@ -188,10 +219,10 @@ def _explain(e: Exception, kind: str) -> str:
     elif "country" in t or "geo" in t:
         why = "This content is blocked in the server's region."
     elif "unavailable" in t or "removed" in t or "404" in t or "does not exist" in t:
-        why = (f"{who} is refusing to serve this to the server, and it may also have been removed."
-               if kind == "youtube" else "This content is unavailable or was removed.")
+        why = ("This content is unavailable or was removed." if kind != "youtube"
+               else _youtube_refusal())
     elif kind == "youtube":
-        why = "YouTube didn't serve this video to the server."
+        why = _youtube_refusal()
     else:
         why = f"{who} didn't provide this content."
     return why + " Upload the audio or video, or paste its transcript, to continue."
