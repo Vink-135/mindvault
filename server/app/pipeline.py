@@ -304,8 +304,9 @@ def analyse(job: Job) -> None:
     done = job.done("synth")
     if 0 not in done:
         listing = "\n\n".join(
-            f"[{i}] ({kept[i]['tier']}, {kept[i]['category']}) {kept[i]['title']}\n{kept[i]['idea']}"
-            + (f"\nExample: {kept[i]['example']}" if kept[i]["example"] else "") for i in top[:70])
+            f"[{i}] ({kept[i]['tier']}, {kept[i]['category']}) {kept[i]['title']}\n{kept[i]['idea'][:700]}"
+            + (f"\nExample: {kept[i]['example'][:400]}" if kept[i]["example"] else "")
+            for i in top[:settings.synth_insights])
         syn = ai.generate(prompts.synthesise(job.prefs), f"{about}\n\nInsights, best first:\n\n{listing}",
                           prompts.Synthesis).model_dump()
         job.save("synth", 0, syn)

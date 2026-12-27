@@ -199,10 +199,11 @@ def _claude(system: str, content, schema: dict, max_tokens: int) -> str:
     return "".join(b.text for b in m.content if b.type == "text")
 
 
-def generate[T: BaseModel](system: str, content, model: type[T], max_tokens: int = 24000) -> T:
+def generate[T: BaseModel](system: str, content, model: type[T], max_tokens: int | None = None) -> T:
     """Ask for JSON, validate it, and give the model one chance to correct itself."""
     if not settings.llm_key:
         raise AIError("The AI model is not set up. Add LLM_API_KEY to the server settings.")
+    max_tokens = max_tokens or settings.llm_max_tokens
     schema = _strict(model.model_json_schema())
     ask = content
     for attempt in range(3):

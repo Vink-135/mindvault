@@ -162,6 +162,8 @@ def _ydl(**extra):
             "retries": 3, "cachedir": False, "logger": quiet, **extra}
     if runtimes:
         opts["js_runtimes"] = runtimes
+    if settings.proxy:
+        opts["proxy"] = settings.proxy
     return yt_dlp.YoutubeDL(opts)
 
 

@@ -47,6 +47,12 @@ class Settings:
     max_upload_mb = int(env("MAX_UPLOAD_MB", "3000"))
     max_hours = float(env("MAX_MEDIA_HOURS", "8"))
     workers = int(env("WORKERS", "2"))
+    # Optional egress for yt-dlp. YouTube answers datacentre IPs with a bot check; a proxy fixes that.
+    proxy = env("PROXY_URL", "").strip()
+    # Ceiling for one model reply. Providers with a small tokens-per-minute budget need this lowered.
+    llm_max_tokens = int(env("LLM_MAX_TOKENS", "24000"))
+    # How many ranked insights the brief/action-plan step sends in a single request.
+    synth_insights = int(env("SYNTH_INSIGHTS", "70"))
     parallel = int(env("PARALLEL_CALLS", "3"))
     window_words = int(env("WINDOW_WORDS", "2200"))
 
