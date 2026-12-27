@@ -145,7 +145,19 @@ def from_link(job: Job, meta: dict, work: Path):
     if saved := next((p for p in work.glob("link.*") if p.suffix != ".part"), None):
         return None, saved, meta, {}
     if job.kind in ("youtube", "instagram") or sources._match(sources.host_of(job.url), sources.PLATFORMS):
-        info = sources.platform_info(job.url, job.kind)
+        try:
+            info = sources.platform_info(job.url, job.kind)
+        except sources.NeedsFile:
+            got = sources.fallback_captions(job.url) if job.kind == "youtube" else None
+            if not got:
+                raise
+            info, lines, label = got
+            extra = sources.summary_of(info)
+            if (extra["duration"] or 0) > settings.max_hours * 3600:
+                raise sources.BadInput(f"This is longer than the {settings.max_hours:g}-hour limit on this server.")
+            job.set(**{k: v for k, v in extra.items() if v})
+            meta |= {"method": label}
+            return sources.merge_lines(lines), None, meta, extra
         extra = sources.summary_of(info)
         if (extra["duration"] or 0) > settings.max_hours * 3600:
             raise sources.BadInput(f"This is longer than the {settings.max_hours:g}-hour limit on this server.")

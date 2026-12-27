@@ -53,6 +53,8 @@ class Settings:
     llm_max_tokens = int(env("LLM_MAX_TOKENS", "24000"))
     # How many ranked insights the brief/action-plan step sends in a single request.
     synth_insights = int(env("SYNTH_INSIGHTS", "70"))
+    # Public Piped or Invidious bases to try when YouTube refuses this server. Comma separated, empty = off.
+    yt_fallback = env("YT_FALLBACK", "").strip()
     parallel = int(env("PARALLEL_CALLS", "3"))
     window_words = int(env("WINDOW_WORDS", "2200"))
 
