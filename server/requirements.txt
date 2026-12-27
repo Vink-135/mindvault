@@ -1,0 +1,16 @@
+fastapi~=0.169
+uvicorn[standard]~=0.55
+sqlalchemy~=2.1
+psycopg[binary]~=3.3
+httpx~=0.29
+argon2-cffi~=25.1
+numpy~=2.5
+anthropic~=2.25
+# Not capped: video sites change often, and only the newest yt-dlp keeps up.
+yt-dlp[default]>=2026.12.12
+feedparser~=6.0
+trafilatura~=2.4
+pypdf~=6.21
+python-docx~=1.2
+reportlab~=5.1
+uharfbuzz
