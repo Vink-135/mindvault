@@ -60,8 +60,16 @@ class Settings:
     yt_fallback = env("YT_FALLBACK", "").strip()
     # Path to a Netscape cookies.txt for yt-dlp. Empty = no cookies. Mount it as a secret file on Render.
     yt_cookies = env("YT_COOKIES", "").strip()
+    # How many insights go into one ranking reply, and one flashcard/quiz reply. Providers with a
+    # small reply cap need these low; a provider with a large one can take them up.
+    rank_batch = int(env("RANK_BATCH", "10"))
+    study_batch = int(env("STUDY_BATCH", "10"))
     parallel = int(env("PARALLEL_CALLS", "3"))
     window_words = int(env("WINDOW_WORDS", "2200"))
+    # Ceilings on how much comes back from a long source: insights per extraction window, and the
+    # total an item keeps after ranking. A 9,000-word transcript otherwise yields hundreds.
+    extract_max = int(env("EXTRACT_MAX", "8"))
+    item_max_insights = int(env("ITEM_MAX_INSIGHTS", "40"))
 
     @property
     def media_dir(self) -> Path:

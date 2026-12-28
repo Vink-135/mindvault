@@ -279,7 +279,7 @@ def analyse(job: Job) -> None:
         cats = list(db.scalars(select(Insight.category).where(Insight.user_id == job.user_id).distinct()))
         about = f"Title: {item.title}\nCreator: {item.creator or 'not stated'}\nType: {item.kind}"
     wins = windows(segs)
-    system = prompts.extract(job.prefs, cats)
+    system = prompts.extract(job.prefs, cats, settings.extract_max)
 
     def extract(a: int, b: int) -> list[dict]:
         ctx = "".join(f"(earlier) {s.text}\n" for s in segs[max(0, a - 3):a])
@@ -291,6 +291,9 @@ def analyse(job: Job) -> None:
                 return []
             mid = (a + b) // 2
             return extract(a, mid) + extract(mid, b)
+        if len(got) > settings.extract_max:  # this part gave more than its share; keep the strongest
+            got = sorted(got, key=lambda x: (x.importance, x.usefulness), reverse=True)[:settings.extract_max]
+            got.sort(key=lambda x: x.line)
         out = []
         for x in got:
             if not x.title.strip() or not x.idea.strip():
@@ -305,6 +308,10 @@ def analyse(job: Job) -> None:
     parts = job.each("extract", len(wins), lambda i: {"insights": extract(*wins[i])}, lambda n: job.step(
         "understanding", 0.5 + 0.3 * n / len(wins), f"Finding insights: part {min(n + 1, len(wins))} of {len(wins)}"))
     found = [x for i in range(len(wins)) for x in parts[i]["insights"]]
+    if len(found) > settings.item_max_insights:  # keep the strongest; ranking only sees these
+        log.info("keeping the strongest %d of %d insights found", settings.item_max_insights, len(found))
+        found = sorted(found, key=lambda x: (x["importance"], x["usefulness"]), reverse=True)[
+            :settings.item_max_insights]
     if not found:
         raise sources.NeedsFile("The full content was read, but it didn't contain any insights worth saving.")
 
@@ -335,7 +342,7 @@ def analyse(job: Job) -> None:
         syn = done[0]
 
     core = [i for i in top if kept[i]["tier"] in ("critical", "high")] or top[:5]
-    batches = [core[i:i + 10] for i in range(0, len(core), 10)]
+    batches = [core[i:i + settings.study_batch] for i in range(0, len(core), settings.study_batch)]
 
     def study(n: int) -> dict:
         picks = batches[n]
@@ -360,11 +367,9 @@ def _pct(n) -> int:
 
 def rank(job: Job, found: list[dict]) -> list[dict]:
     order = list(range(len(found)))
-    if len(found) > 10:  # compare like with like when it can't all fit in one request
+    if len(found) > settings.rank_batch:  # compare like with like when it can't all fit in one request
         order.sort(key=lambda i: (found[i]["category"], found[i]["subcategory"]))
-    # Ten verdicts per request is what this model actually fits: past that its own reasoning tokens
-    # reach the reply cap and the call is wasted. Anything above ten only costs a truncated reply.
-    groups = [order[i:i + 10] for i in range(0, len(order), 10)]
+    groups = [order[i:i + settings.rank_batch] for i in range(0, len(order), settings.rank_batch)]
 
     def judge(n: int) -> dict:
         def run(picks: list[int]) -> list[dict]:

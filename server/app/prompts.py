@@ -163,7 +163,7 @@ Ground rules:
 The reader's goals: {", ".join(goals) or "broad general learning"}."""
 
 
-def extract(prefs: dict, categories: list[str]) -> str:
+def extract(prefs: dict, categories: list[str], most: int = 8) -> str:
     fields = "\n".join(f"- {k}: {v}" for k, v in FIELDS.items())
     extra = [c for c in categories if c not in FIELDS]
     if extra:
@@ -172,7 +172,7 @@ def extract(prefs: dict, categories: list[str]) -> str:
 
 Task: read one part of a longer source, line by line, and extract every distinct idea worth keeping. Each line starts with its number in square brackets. Lines marked "earlier" are context only: don't extract from them.
 
-There is no target count. A dense part may hold fifteen insights, an empty one none. Don't pad and don't cut valuable ideas.
+At most {most} insights from this part: when it holds more than that, keep the {most} strongest and leave the rest. An empty part yields none. Don't pad, and don't spend the budget on filler.
 
 Leave out: sponsor reads, introductions, housekeeping, small talk, repetition, generic motivation, tangents without an idea in them.
 Keep: arguments, frameworks, numbers, mechanisms, advice with a reason behind it, counter-intuitive claims, and the stories that prove them.
