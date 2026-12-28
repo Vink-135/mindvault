@@ -73,6 +73,12 @@ def _post(url: str, key: str, who: str, **kw) -> dict:
                 raise AIError(f"The {who} API key was rejected. Check it in the server settings.")
             if r.status_code < 500 and r.status_code != 408:
                 log.warning("%s: %s %s", who, r.status_code, r.text[:500])
+                # Groq says plainly when a reply was cut off at max_completion_tokens, and its
+                # structured-output validator turns that into a 400. That is the same condition as
+                # finish_reason "length": the caller should send less, not repeat the same size.
+                if r.status_code == 400 and re.search(
+                        r"max completion tokens|output was truncated", r.text, re.I):
+                    raise TooLong()
                 # Groq (and some other OpenAI-compatible services) validate structured output on
                 # their own side and answer 400 when the reply does not satisfy the schema instead of
                 # returning the text. That is recoverable: ask again without the strict schema.
