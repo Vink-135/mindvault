@@ -1,6 +1,8 @@
 import re
 import threading
 import time
+
+import httpx
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from conftest import tones, wait_for
@@ -280,3 +282,68 @@ def test_deleting_while_processing(world, tmp_path):
     time.sleep(2)
     assert not list((world.tmp / "data" / "media").glob(f"{i}*"))
     assert wait_for(c, add_text(c)["id"])["status"] == "ready", "the worker carries on"
+
+
+def test_bookmarklet_hands_a_transcript_straight_into_the_vault(world):
+    c = world.client("handoff@x.com")
+    c.get("/api/me")  # any ordinary page load hands the browser the cookie
+    token = c.cookies.get("mv_handoff")
+    assert token, "the browser is given a handoff cookie"
+    # The bookmarklet posts from youtube.com, so it carries that cookie and never the session.
+    b = httpx.Client(base_url=world.url, timeout=120, trust_env=False)
+    r = b.post("/import", data={"text": TALK, "title": "A talk worth keeping", "creator": "TEDx",
+                                "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+               headers={"origin": "https://www.youtube.com", "sec-fetch-site": "cross-site"},
+               cookies={"mv_handoff": token}, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    assert r.headers["location"].startswith("/item/"), r.headers["location"]
+    assert "mv_session" in r.headers.get("set-cookie", ""), "the new tab arrives signed in"
+    item = r.headers["location"].rsplit("/", 1)[1]
+    d = c.get(f"/api/items/{item}").json()
+    assert d["title"] == "A talk worth keeping" and d["creator"] == "TEDx" and d["kind"] == "text"
+    assert d["url"].endswith("dQw4w9WgXcQ")
+    assert wait_for(c, item)["status"] == "ready"
+    assert c.get(f"/api/items/{item}/transcript", params={"limit": 5}).json()["lines"]
+
+
+def test_bookmarklet_handoff_refuses_other_origins_and_unknown_browsers(world):
+    c = world.client("handoff2@x.com")
+    c.get("/api/me")
+    token = c.cookies.get("mv_handoff")
+    other = httpx.post(world.url + "/import", data={"text": TALK},
+                       headers={"origin": "https://evil.example", "sec-fetch-site": "cross-site"},
+                       cookies={"mv_handoff": token}, trust_env=False)
+    assert other.status_code == 403 and "only takes transcripts" in other.text
+    unknown = httpx.post(world.url + "/import", data={"text": TALK},
+                         headers={"origin": "https://www.youtube.com", "sec-fetch-site": "cross-site"},
+                         cookies={"mv_handoff": "not-a-real-token"}, trust_env=False)
+    assert unknown.status_code == 409 and "didn't recognise" in unknown.text
+    # every other cross-site write is still refused
+    blocked = httpx.post(world.url + "/api/items", json={"text": TALK},
+                         headers={"origin": "https://www.youtube.com", "sec-fetch-site": "cross-site"},
+                         cookies={"mv_handoff": token}, trust_env=False)
+    assert blocked.status_code == 403 and "Cross-site" in blocked.text
+
+
+def test_bookmarklet_fetch_gets_json_and_the_origin_it_came_from(world):
+    c = world.client("handoff3@x.com")
+    c.get("/api/me")
+    token = c.cookies.get("mv_handoff")
+    r = httpx.post(world.url + "/import",
+                   data={"text": TALK, "title": "Fetch way", "creator": "TEDx",
+                         "url": "https://www.youtube.com/watch?v=aaaaaaaaaaa"},
+                   headers={"origin": "https://www.youtube.com", "sec-fetch-site": "cross-site",
+                            "accept": "application/json"},
+                   cookies={"mv_handoff": token}, trust_env=False)
+    assert r.status_code == 200, r.text
+    assert r.headers["access-control-allow-origin"] == "https://www.youtube.com"
+    assert r.headers["access-control-allow-credentials"] == "true"
+    body = r.json()
+    assert body["url"] == f"/item/{body['id']}"
+    assert wait_for(c, body["id"])["status"] == "ready"
+    # a page that is not YouTube gets nothing, not even a readable error
+    bad = httpx.post(world.url + "/import", data={"text": TALK},
+                     headers={"origin": "https://evil.example", "accept": "application/json"},
+                     cookies={"mv_handoff": token}, trust_env=False)
+    assert bad.status_code == 403 and "access-control-allow-origin" not in bad.headers
+    assert bad.json()["detail"].startswith("This address only takes")

@@ -8,12 +8,13 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import parse_qs
 
 import anyio
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import case, delete, exists, func, select
 from sqlalchemy.exc import IntegrityError
@@ -27,6 +28,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 hasher = PasswordHasher()
 _DUMMY = hasher.hash("not a real password")
 COOKIE, LOGIN_DAYS = "mv_session", 60
+HANDOFF, HANDOFF_DAYS = "mv_handoff", 180
+YOUTUBE_ORIGIN = re.compile(r"^https://([a-z0-9-]+\.)*(youtube\.com|youtu\.be)$", re.I)
 CORE = ("critical", "high")
 
 
@@ -44,7 +47,10 @@ app = FastAPI(title="MindVault", lifespan=lifespan, docs_url=None, redoc_url=Non
 @app.middleware("http")
 async def headers(request: Request, call_next):
     # Cookies are SameSite=Lax; this also stops cross-site writes from older browsers.
-    if request.method not in ("GET", "HEAD") and request.headers.get("sec-fetch-site", "same-origin") == "cross-site":
+    # /import is the one cross-site write we take: the YouTube bookmarklet posts to it. That route
+    # checks its own Origin and handoff cookie before it reads anything.
+    if request.method not in ("GET", "HEAD") and request.url.path != "/import" \
+            and request.headers.get("sec-fetch-site", "same-origin") == "cross-site":
         return JSONResponse({"detail": "Cross-site request blocked."}, 403)
     r = await call_next(request)
     r.headers["X-Content-Type-Options"] = "nosniff"
@@ -99,7 +105,32 @@ def sign_in(db, user: User, response: Response) -> dict:
                  expires_at=now() + LOGIN_DAYS * 86400))
     response.set_cookie(COOKIE, token, max_age=LOGIN_DAYS * 86400, httponly=True, samesite="lax",
                         secure=settings.secure_cookies, path="/")
+    set_handoff(response, db, user.id)
     return profile(user)
+
+
+def handoff_user(db, token: str) -> User | None:
+    """The person behind the bookmarklet's handoff cookie, while that cookie is still good."""
+    if not token:
+        return None
+    row = db.get(Login, hashlib.sha256(token.encode()).hexdigest())
+    if not row or row.expires_at < now():
+        return None
+    return db.get(User, row.user_id)
+
+
+def set_handoff(response: Response, db, user_id: str) -> None:
+    """A cookie for the YouTube bookmarklet, which posts to us from another site.
+
+    It is SameSite=None so that cross-site post can carry it, HttpOnly, and scoped to /import so
+    no other route ever sees it. The route refuses every origin that is not YouTube.
+    """
+    token = secrets.token_urlsafe(32)
+    db.add(Login(token_hash=hashlib.sha256(token.encode()).hexdigest(), user_id=user_id,
+                 expires_at=now() + HANDOFF_DAYS * 86400))
+    response.set_cookie(HANDOFF, token, max_age=HANDOFF_DAYS * 86400, httponly=True,
+                        samesite="none" if settings.secure_cookies else "lax",
+                        secure=settings.secure_cookies, path="/import")
 
 
 def profile(u: User) -> dict:
@@ -151,7 +182,9 @@ def logout(request: Request, response: Response, db: DB):
 
 
 @app.get("/api/me")
-def me(u: Me):
+def me(u: Me, request: Request, response: Response, db: DB):
+    if not handoff_user(db, request.cookies.get(HANDOFF, "")):
+        set_handoff(response, db, u.id)  # so the bookmarklet works after any ordinary visit
     return profile(u)
 
 
@@ -261,17 +294,24 @@ class NewItem(BaseModel):
     kind: Literal["", "podcast"] = ""
 
 
+def text_item(db, u: User, text: str, title: str = "", creator: str = "", url: str = "") -> tuple[Item, bool]:
+    """A pasted transcript: one shape whether a person pasted it or the bookmarklet did."""
+    text = text.strip()
+    if len(text.split()) < 25:
+        raise HTTPException(422, "Paste at least a few sentences so there is something to learn from.")
+    flat = re.sub(r"\s+", " ", text).strip()
+    key = "text:" + hashlib.sha256(flat.encode()).hexdigest()[:32]
+    title = title.strip()
+    return add_item(db, u, key, kind="text", title=title or flat[:60], creator=creator.strip(),
+                    url=url if re.match(r"https?://", url) else "",
+                    meta={"pasted": text} | ({} if title else {"weak_title": True}))
+
+
 @app.post("/api/items")
 def create_item(p: NewItem, u: Me, db: DB):
     need_ai()
     if p.text.strip():
-        if len(p.text.split()) < 25:
-            raise HTTPException(422, "Paste at least a few sentences so there is something to learn from.")
-        key = "text:" + hashlib.sha256(re.sub(r"\s+", " ", p.text).strip().encode()).hexdigest()[:32]
-        first = re.sub(r"\s+", " ", p.text).strip()[:60]
-        it, dup = add_item(db, u, key, kind="text", title=p.title.strip() or first, creator=p.creator.strip(),
-                           url=p.url if re.match(r"https?://", p.url) else "",
-                           meta={"pasted": p.text} | ({} if p.title.strip() else {"weak_title": True}))
+        it, dup = text_item(db, u, p.text, p.title, p.creator, p.url)
     else:
         try:
             kind, url, key = sources.identify(p.url)
@@ -283,6 +323,78 @@ def create_item(p: NewItem, u: Me, db: DB):
     db.commit()
     worker.wake()
     return {"id": it.id, "duplicate": dup}
+
+
+NOTICE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>MindVault</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f6f6f4;color:#1c1c1c;
+font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:480px;padding:32px}h1{font-size:22px;margin:0 0 12px}p{margin:0 0 14px;color:#444}
+a{color:#1c1c1c}</style></head><body><main><h1>__TITLE__</h1><p>__MESSAGE__</p>
+<p><a href="/">Open MindVault</a></p></main></body></html>"""
+
+
+def notice(title: str, message: str, status: int) -> HTMLResponse:
+    return HTMLResponse(NOTICE.replace("__TITLE__", title).replace("__MESSAGE__", message), status_code=status)
+
+
+def youtube_cors(r: Response, request: Request) -> Response:
+    """The bookmarklet reads our answer with fetch, so it needs this one origin allowed."""
+    origin = request.headers.get("origin", "")
+    if YOUTUBE_ORIGIN.match(origin):
+        r.headers["Access-Control-Allow-Origin"] = origin
+        r.headers["Access-Control-Allow-Credentials"] = "true"
+        r.headers["Vary"] = "Origin"
+    return r
+
+
+@app.post("/import")
+async def bookmarklet_import(request: Request, db: DB):
+    """Where the YouTube bookmarklet posts a transcript.
+
+    Two shapes, one body: the bookmarklet's fetch gets JSON and opens the item itself, and a plain
+    form post gets a redirect. Neither puts the transcript in the address bar or the history, and
+    a reload of the page it lands on is an ordinary GET.
+    """
+    want_json = "application/json" in request.headers.get("accept", "")
+
+    def fail(status: int, title: str, message: str):
+        if want_json:
+            return youtube_cors(JSONResponse({"title": title, "detail": message}, status_code=status), request)
+        return notice(title, message, status)
+
+    if not YOUTUBE_ORIGIN.match(request.headers.get("origin", "")):
+        return fail(403, "Not from YouTube", "This address only takes transcripts posted from a YouTube page.")
+    u = handoff_user(db, request.cookies.get(HANDOFF, ""))
+    if not u:
+        return fail(409, "MindVault didn't recognise this browser",
+                    "Open MindVault once here and sign in, then click the Transcript bookmark again. "
+                    "The transcript is still on the YouTube tab, so nothing is lost.")
+    raw = await request.body()
+    if len(raw) > 4_000_000:
+        return fail(413, "That transcript is too long", "The bookmarklet sent more than 4 MB of text.")
+    form = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
+    field = lambda k: (form.get(k) or [""])[0].strip()
+    if not field("text"):
+        return fail(422, "No transcript arrived", "The bookmarklet sent an empty page. Try again from the video.")
+    try:
+        throttle(f"import:{u.id}", 40, 600)
+    except HTTPException as e:
+        return fail(e.status_code, "Slow down", str(e.detail))
+    try:
+        it, dup = text_item(db, u, field("text"), field("title"), field("creator"), field("url"))
+    except HTTPException as e:
+        return fail(e.status_code, "Nothing to read there", str(e.detail))
+    db.flush()  # the item has its id now, so the answer can name it
+    if want_json:
+        db.commit()
+        worker.wake()
+        return youtube_cors(JSONResponse({"id": it.id, "duplicate": dup, "url": f"/item/{it.id}"}), request)
+    r = RedirectResponse(f"/item/{it.id}", status_code=303)
+    sign_in(db, u, r)  # the new tab arrives signed in even though this post carried no session
+    db.commit()
+    worker.wake()
+    return r
 
 
 async def receive(request: Request, name: str) -> tuple[Path, str]:
