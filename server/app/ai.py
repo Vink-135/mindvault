@@ -151,6 +151,40 @@ def _strict(schema: dict) -> dict:
 
 
 _json_mode = "json_schema"  # drops to json_object if the provider rejects schemas
+_model: str | None = None  # the model in use; moves down the fallback chain and stays there
+
+
+def _chain() -> list[str]:
+    out = [settings.llm_model]
+    for m in settings.llm_fallbacks:
+        if m not in out:
+            out.append(m)
+    return out
+
+
+def _current() -> str:
+    global _model
+    if _model is None:
+        _model = settings.llm_model
+    return _model
+
+
+def _advance(model: str, why: str) -> str | None:
+    """Move to the next model in the chain, and stay there for the life of this process."""
+    global _model
+    chain = _chain()
+    at = chain.index(model) if model in chain else len(chain) - 1
+    if at + 1 >= len(chain):
+        return None
+    _model = chain[at + 1]
+    log.warning("AI model: %s is out (%s); moving on to %s", model, why, _model)
+    return _model
+
+
+def _gone(msg: str) -> bool:
+    """The provider says this model is not being served: another model can take the same request."""
+    return bool(re.search(r"model_not_found|does not exist|no such model|invalid model|decommission|"
+                          r"deprecat|not supported|not available", msg, re.I))
 
 
 def _chat(system: str, content, schema: dict, name: str, max_tokens: int) -> str:
@@ -158,18 +192,24 @@ def _chat(system: str, content, schema: dict, name: str, max_tokens: int) -> str
     if settings.llm_provider == "anthropic":
         return _claude(system, content, schema, max_tokens)
     d = None
-    for _ in range(3):
+    for _ in range(6):
+        model = _current()
         sys = system
         if _json_mode == "json_schema":
             fmt = {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}
         else:
             fmt = {"type": "json_object"}
             sys += "\n\nReply with only a JSON object matching this schema:\n" + json.dumps(schema)
+        log.info("AI model: %s for %s", model, name)
         try:
             d = _post(f"{settings.llm_url}/chat/completions", settings.llm_key, "AI model", json={
-                "model": settings.llm_model, "response_format": fmt, "max_completion_tokens": max_tokens,
+                "model": model, "response_format": fmt, "max_completion_tokens": max_tokens,
                 "messages": [{"role": "system", "content": sys}, {"role": "user", "content": content}]})
             break
+        except RateLimited as e:
+            # this model has no allowance left for now; a different model still has its own
+            if _advance(model, f"{e.who} allowance") is None:
+                raise
         except BadJSON:
             # the provider's own validation rejected the reply; ask again in plain JSON mode
             if _json_mode == "json_schema":
@@ -178,6 +218,8 @@ def _chat(system: str, content, schema: dict, name: str, max_tokens: int) -> str
                 continue
             raise TooLong()
         except AIError as e:
+            if _gone(str(e)) and _advance(model, "not being served") is not None:
+                continue
             if _json_mode == "json_schema" and re.search(r"schema|response_format", str(e), re.I):
                 _json_mode = "json_object"
                 continue

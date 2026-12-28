@@ -39,6 +39,9 @@ class Settings:
     llm_key = env("LLM_API_KEY", "")
     llm_url = env("LLM_BASE_URL", GEMINI_URL).rstrip("/")
     llm_model = env("LLM_MODEL", "claude-sonnet-5-6" if llm_provider == "anthropic" else "gemini-3.7-flash")
+    # Models to move on to when the one in use runs out of allowance or stops being served.
+    # Comma separated, tried in order, and the process stays on whichever one answers.
+    llm_fallbacks = [m.strip() for m in env("LLM_FALLBACK_MODELS", "").split(",") if m.strip()]
     embed_key = env("EMBED_API_KEY", "") or (llm_key if llm_provider == "openai" else "")
     embed_url = env("EMBED_BASE_URL", llm_url).rstrip("/")
     embed_model = env("EMBED_MODEL", "gemini-embedding-001" if embed_url == GEMINI_URL else "")
