@@ -360,9 +360,11 @@ def _pct(n) -> int:
 
 def rank(job: Job, found: list[dict]) -> list[dict]:
     order = list(range(len(found)))
-    if len(found) > 130:  # compare like with like when it can't all fit in one request
+    if len(found) > 10:  # compare like with like when it can't all fit in one request
         order.sort(key=lambda i: (found[i]["category"], found[i]["subcategory"]))
-    groups = [order[i:i + 40] for i in range(0, len(order), 40)]
+    # Ten verdicts per request is what this model actually fits: past that its own reasoning tokens
+    # reach the reply cap and the call is wasted. Anything above ten only costs a truncated reply.
+    groups = [order[i:i + 10] for i in range(0, len(order), 10)]
 
     def judge(n: int) -> dict:
         def run(picks: list[int]) -> list[dict]:
