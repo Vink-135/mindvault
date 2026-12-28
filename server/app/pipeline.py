@@ -362,12 +362,21 @@ def rank(job: Job, found: list[dict]) -> list[dict]:
     order = list(range(len(found)))
     if len(found) > 130:  # compare like with like when it can't all fit in one request
         order.sort(key=lambda i: (found[i]["category"], found[i]["subcategory"]))
-    groups = [order[i:i + 130] for i in range(0, len(order), 130)]
+    groups = [order[i:i + 40] for i in range(0, len(order), 40)]
 
     def judge(n: int) -> dict:
-        body = "\n".join(f"[{i}] {found[i]['title']} | {found[i]['idea']} | {found[i]['category']} / "
-                         f"{found[i]['subcategory']} | {found[i]['tier']}" for i in groups[n])
-        return ai.generate(prompts.rank(job.prefs), body, prompts.Ranking).model_dump()
+        def run(picks: list[int]) -> list[dict]:
+            body = "\n".join(f"[{i}] {found[i]['title']} | {found[i]['idea']} | {found[i]['category']} / "
+                             f"{found[i]['subcategory']} | {found[i]['tier']}" for i in picks)
+            try:
+                return ai.generate(prompts.rank(job.prefs), body, prompts.Ranking).model_dump()["verdicts"]
+            except ai.TooLong:  # more verdicts than one reply holds: judge each half on its own
+                if len(picks) < 2:
+                    return []
+                mid = len(picks) // 2
+                log.warning("ranking too long for %d insights, judging %d and %d", len(picks), mid, len(picks) - mid)
+                return run(picks[:mid]) + run(picks[mid:])
+        return {"verdicts": run(groups[n])}
     results = job.each("rank", len(groups), judge, lambda n: None)
 
     target: dict[int, int] = {}
