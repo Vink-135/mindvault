@@ -33,6 +33,10 @@ class TooLong(Exception):
     """The model ran out of output room; the caller should send less."""
 
 
+class BadJSON(Exception):
+    """The provider refused the reply because its own JSON validation failed."""
+
+
 _http = httpx.Client(timeout=httpx.Timeout(300, connect=20))
 
 
@@ -69,6 +73,13 @@ def _post(url: str, key: str, who: str, **kw) -> dict:
                 raise AIError(f"The {who} API key was rejected. Check it in the server settings.")
             if r.status_code < 500 and r.status_code != 408:
                 log.warning("%s: %s %s", who, r.status_code, r.text[:500])
+                # Groq (and some other OpenAI-compatible services) validate structured output on
+                # their own side and answer 400 when the reply does not satisfy the schema instead of
+                # returning the text. That is recoverable: ask again without the strict schema.
+                if r.status_code == 400 and re.search(
+                        r"failed to (?:validate|generate) json|json_validate_failed|failed_generation",
+                        r.text, re.I):
+                    raise BadJSON()
                 raise AIError(f"The {who} service refused the request ({r.status_code}): {_reason(r)}")
         time.sleep(min(2 ** attempt, 15) + random.random())
         for part in (kw.get("files") or {}).values():
@@ -140,7 +151,8 @@ def _chat(system: str, content, schema: dict, name: str, max_tokens: int) -> str
     global _json_mode
     if settings.llm_provider == "anthropic":
         return _claude(system, content, schema, max_tokens)
-    for _ in range(2):
+    d = None
+    for _ in range(3):
         sys = system
         if _json_mode == "json_schema":
             fmt = {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}
@@ -152,11 +164,20 @@ def _chat(system: str, content, schema: dict, name: str, max_tokens: int) -> str
                 "model": settings.llm_model, "response_format": fmt, "max_completion_tokens": max_tokens,
                 "messages": [{"role": "system", "content": sys}, {"role": "user", "content": content}]})
             break
+        except BadJSON:
+            # the provider's own validation rejected the reply; ask again in plain JSON mode
+            if _json_mode == "json_schema":
+                log.warning("%s: provider rejected the structured reply, retrying in json_object mode", name)
+                _json_mode = "json_object"
+                continue
+            raise TooLong()
         except AIError as e:
             if _json_mode == "json_schema" and re.search(r"schema|response_format", str(e), re.I):
                 _json_mode = "json_object"
                 continue
             raise
+    if d is None:
+        raise Transient("The AI model kept refusing the reply.")
     c = (d.get("choices") or [{}])[0]
     if c.get("finish_reason") == "length":
         raise TooLong()

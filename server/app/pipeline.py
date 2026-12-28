@@ -315,12 +315,21 @@ def analyse(job: Job) -> None:
     job.step("connecting", 0.88, "Writing your brief and action plan")
     done = job.done("synth")
     if 0 not in done:
-        listing = "\n\n".join(
-            f"[{i}] ({kept[i]['tier']}, {kept[i]['category']}) {kept[i]['title']}\n{kept[i]['idea'][:700]}"
-            + (f"\nExample: {kept[i]['example'][:400]}" if kept[i]["example"] else "")
-            for i in top[:settings.synth_insights])
-        syn = ai.generate(prompts.synthesise(job.prefs), f"{about}\n\nInsights, best first:\n\n{listing}",
-                          prompts.Synthesis).model_dump()
+        picks = top[:settings.synth_insights]
+        while True:
+            listing = "\n\n".join(
+                f"[{i}] ({kept[i]['tier']}, {kept[i]['category']}) {kept[i]['title']}\n{kept[i]['idea'][:700]}"
+                + (f"\nExample: {kept[i]['example'][:400]}" if kept[i]["example"] else "")
+                for i in picks)
+            try:
+                syn = ai.generate(prompts.synthesise(job.prefs), f"{about}\n\nInsights, best first:\n\n{listing}",
+                                  prompts.Synthesis).model_dump()
+                break
+            except ai.TooLong:  # the brief did not fit in one reply; write it from fewer insights
+                if len(picks) <= 5:
+                    raise
+                log.warning("brief too long for %d insights, retrying with %d", len(picks), len(picks) // 2)
+                picks = picks[:max(5, len(picks) // 2)]
         job.save("synth", 0, syn)
     else:
         syn = done[0]
@@ -329,8 +338,16 @@ def analyse(job: Job) -> None:
     batches = [core[i:i + 10] for i in range(0, len(core), 10)]
 
     def study(n: int) -> dict:
-        body = "\n\n".join(f"[{i}] {kept[i]['title']}\n{kept[i]['idea']}\n{kept[i]['example']}" for i in batches[n])
-        return ai.generate(prompts.study(job.prefs), body, prompts.Study).model_dump()
+        picks = batches[n]
+        while True:
+            body = "\n\n".join(f"[{i}] {kept[i]['title']}\n{kept[i]['idea']}\n{kept[i]['example']}" for i in picks)
+            try:
+                return ai.generate(prompts.study(job.prefs), body, prompts.Study).model_dump()
+            except ai.TooLong:  # fewer cards per reply rather than failing the whole item
+                if len(picks) <= 3:
+                    raise
+                log.warning("study set too long for %d insights, retrying with %d", len(picks), len(picks) // 2)
+                picks = picks[:max(3, len(picks) // 2)]
     sets = job.each("study", len(batches), study, lambda n: job.step(
         "studying", 0.92 + 0.06 * n / len(batches), "Making flashcards and quiz questions"))
 
