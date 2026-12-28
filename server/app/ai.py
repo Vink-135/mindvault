@@ -207,8 +207,10 @@ def _chat(system: str, content, schema: dict, name: str, max_tokens: int) -> str
                 "messages": [{"role": "system", "content": sys}, {"role": "user", "content": content}]})
             break
         except RateLimited as e:
-            # this model has no allowance left for now; a different model still has its own
-            if _advance(model, f"{e.who} allowance") is None:
+            # Sitting out a short per-minute wait is cheaper than moving the whole process onto
+            # another model, which is slower and stays chosen until a restart. Only a wait long
+            # enough to mean "out for today" is worth switching for.
+            if e.seconds < 120 or _advance(model, f"{e.who} allowance") is None:
                 raise
         except BadJSON:
             # the provider's own validation rejected the reply; ask again in plain JSON mode
